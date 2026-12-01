@@ -8,7 +8,7 @@ pool:
 
 steps:
 - script: echo "Calling PowerShell Script of Testsigma"
-  displayName: 'Announce script run'
+  displayName: 'Announce script run 2'
 
 - script: dir
   displayName: 'List files (debug)'
