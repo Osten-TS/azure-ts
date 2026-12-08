@@ -137,12 +137,6 @@ function Escape-WiqlString {
 }
 
 # Resolve an ADO Test Case work item id for a JUnit test name/classname.
-# Tries, in order, per candidate string (Name then ClassName):
-#   1. Exact match on Microsoft.VSTS.TCM.AutomatedTestName
-#   2. Exact match on System.Title (guaranteed populated, unlike AutomatedTestName
-#      which has proven unreliable to set via the ADO UI's Associated Automation tab)
-# Logs which strategy matched (or that both missed) for every candidate, so
-# failures are visible directly in the pipeline log without a separate diagnostic run.
 function Resolve-TestCaseId {
     param([string]$Name, [string]$ClassName)
 
@@ -153,9 +147,6 @@ function Resolve-TestCaseId {
         $candidate = $rawCandidate.Trim()
         Write-Host "  Looking up ADO Test Case for: [$candidate] (length $($candidate.Length))"
 
-        # Strategy 0: if the candidate is purely numeric, treat it as the literal
-        # ADO Test Case work item ID directly - no text matching needed. This
-        # covers the convention where Testsigma's classname holds the real ADO id.
         if ($candidate -match '^\d+$') {
             Write-Host "  -> numeric candidate, using directly as Test Case ID: $candidate"
             return [int]$candidate
@@ -163,7 +154,6 @@ function Resolve-TestCaseId {
 
         $escaped = Escape-WiqlString $candidate
 
-        # Strategy 1: AutomatedTestName
         $atnBody = @{
             query = "SELECT [System.Id] FROM WorkItems WHERE [System.WorkItemType] = 'Test Case' AND [Microsoft.VSTS.TCM.AutomatedTestName] = '$escaped'"
         } | ConvertTo-Json
@@ -177,7 +167,6 @@ function Resolve-TestCaseId {
             return $atnResponse.workItems[0].id
         }
 
-        # Strategy 2: Title (fallback - always populated, unlike AutomatedTestName)
         $titleBody = @{
             query = "SELECT [System.Id] FROM WorkItems WHERE [System.WorkItemType] = 'Test Case' AND [System.Title] = '$escaped'"
         } | ConvertTo-Json
@@ -197,9 +186,11 @@ function Resolve-TestCaseId {
 }
 
 # Reverse lookup: which suites (in ANY plan/project) contain this test case?
+# FIX: this is the legacy "test" API (not "testplan"), and the path is NOT
+# scoped under a plan id - that's exactly what makes it a reverse lookup.
 function Get-SuitesForTestCase {
     param([string]$TestCaseId)
-    $url = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/testplan/suites?testCaseId=$TestCaseId&api-version=$ADO_API_VERSION"
+    $url = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/test/suites?testCaseId=$TestCaseId&api-version=$ADO_API_VERSION"
     $response = Invoke-AdoRequest -Uri $url -Method Get
     if (-not $response) { return @() }
     return $response.value | Where-Object { "$($_.plan.id)" -eq "$ADO_PLAN_ID" }
