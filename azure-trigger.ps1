@@ -199,7 +199,7 @@ function Resolve-TestCaseId {
 # Reverse lookup: which suites (in ANY plan/project) contain this test case?
 function Get-SuitesForTestCase {
     param([string]$TestCaseId)
-    $url = "https://dev.azure.com/$ADO_ORG/_apis/testplan/suites?testCaseId=$TestCaseId&api-version=$ADO_API_VERSION"
+    $url = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/testplan/suites?testCaseId=$TestCaseId&api-version=$ADO_API_VERSION"
     $response = Invoke-AdoRequest -Uri $url -Method Get
     if (-not $response) { return @() }
     return $response.value | Where-Object { "$($_.plan.id)" -eq "$ADO_PLAN_ID" }
