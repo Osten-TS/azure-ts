@@ -12,12 +12,10 @@
 #
 # NOTHING ELSE IS HARDCODED. For every test result:
 #   1. WIQL query resolves the ADO Test Case work item whose Automated Test Name
-#      matches what Testsigma reported - works for numeric-id conventions,
-#      descriptive names ("Login - Zeiss"), or anything else, since it matches
-#      exactly what's stored in that field, not an assumed pattern.
-#   2. The reverse-lookup suite API resolves which suite(s) under ADO_PLAN_ID
-#      contain that test case - no suite id list to maintain.
-#   3. The Test Point in that suite is resolved and PATCHed with the outcome.
+#      or Title matches what Testsigma reported.
+#   2. All suites + test points under ADO_PLAN_ID are enumerated ONCE and indexed
+#      locally by test case id (no unreliable legacy reverse-lookup API calls).
+#   3. The Test Point(s) for that test case are PATCHed with the outcome.
 ##########################################################################################################################################################
 <# START USER INPUTS#>
 
@@ -185,15 +183,44 @@ function Resolve-TestCaseId {
     return $null
 }
 
-# Reverse lookup: which suites (in ANY plan/project) contain this test case?
-# FIX: this is the legacy "test" API (not "testplan"), and the path is NOT
-# scoped under a plan id - that's exactly what makes it a reverse lookup.
-function Get-SuitesForTestCase {
-    param([string]$TestCaseId)
-    $url = "https://dev.azure.com/$ADO_ORG/_apis/test/suites?testCaseId=$TestCaseId&api-version=5.0"
-    $response = Invoke-AdoRequest -Uri $url -Method Get
-    if (-not $response) { return @() }
-    return $response.value | Where-Object { "$($_.plan.id)" -eq "$ADO_PLAN_ID" }
+# Build a map of TestCaseId -> list of {SuiteId, TestPointId} by enumerating every
+# suite in the plan once, then every test point in each suite once. This avoids
+# the legacy test/suites?testCaseId= reverse-lookup API entirely, which is
+# unreliable in some orgs (returns 404 "project does not exist" for a bogus
+# internal project GUID regardless of what's passed in).
+function Build-TestCaseToSuiteMap {
+    $map = @{}
+
+    $suitesUrl = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/testplan/Plans/$ADO_PLAN_ID/Suites?api-version=$ADO_API_VERSION"
+    $suitesResponse = Invoke-AdoRequest -Uri $suitesUrl -Method Get
+    if (-not $suitesResponse -or -not $suitesResponse.value) {
+        Write-Host "WARNING: could not list suites for plan $ADO_PLAN_ID"
+        return $map
+    }
+
+    Write-Host "Found $($suitesResponse.value.Count) suite(s) in plan $ADO_PLAN_ID. Indexing test points..."
+
+    foreach ($suite in $suitesResponse.value) {
+        $suiteId = $suite.id
+        $pointsUrl = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/testplan/Plans/$ADO_PLAN_ID/Suites/$suiteId/TestPoint?api-version=$ADO_API_VERSION"
+        $pointsResponse = Invoke-AdoRequest -Uri $pointsUrl -Method Get
+        if (-not $pointsResponse -or -not $pointsResponse.value) { continue }
+
+        foreach ($point in $pointsResponse.value) {
+            $tcId = "$($point.testCaseReference.id)"
+            if ([string]::IsNullOrWhiteSpace($tcId)) { continue }
+
+            $entry = [pscustomobject]@{ SuiteId = $suiteId; TestPointId = $point.id }
+            if ($map.ContainsKey($tcId)) {
+                $map[$tcId] += @($entry)
+            } else {
+                $map[$tcId] = @($entry)
+            }
+        }
+    }
+
+    Write-Host "Indexed test points for $($map.Keys.Count) distinct test case(s)."
+    return $map
 }
 
 function Get-TestCaseResultsFromJunit {
@@ -235,6 +262,7 @@ function Update-AzureDevOpsTestPointsFromJunit {
     }
     Write-Host "Parsed $($testCaseResults.Count) test case results from JUnit report."
 
+    $testCaseToSuiteMap = Build-TestCaseToSuiteMap
     $suiteResultMap = @{}
 
     foreach ($result in $testCaseResults) {
@@ -245,24 +273,15 @@ function Update-AzureDevOpsTestPointsFromJunit {
         }
         Write-Host "Resolved '$($result.Name)' -> Test Case $testCaseId"
 
-        $matchingSuites = Get-SuitesForTestCase -TestCaseId $testCaseId
-        if (-not $matchingSuites -or $matchingSuites.Count -eq 0) {
-            Write-Host "No suite found in plan $ADO_PLAN_ID for test case $testCaseId - skipping."
+        $matchingPoints = $testCaseToSuiteMap["$testCaseId"]
+        if (-not $matchingPoints -or $matchingPoints.Count -eq 0) {
+            Write-Host "No Test Point found for test case $testCaseId in plan $ADO_PLAN_ID - skipping."
             continue
         }
 
-        foreach ($suite in $matchingSuites) {
-            $suiteId = $suite.id
-
-            $testPointsUrl = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/testplan/Plans/$ADO_PLAN_ID/Suites/$suiteId/TestPoint?testCaseId=$testCaseId&api-version=$ADO_API_VERSION"
-            $testPointsResponse = Invoke-AdoRequest -Uri $testPointsUrl -Method Get
-
-            if (-not $testPointsResponse -or $testPointsResponse.count -eq 0) {
-                Write-Host "No Test Point found for test case $testCaseId in suite $suiteId - skipping."
-                continue
-            }
-
-            $testPointId = $testPointsResponse.value[0].id
+        foreach ($match in $matchingPoints) {
+            $suiteId = $match.SuiteId
+            $testPointId = $match.TestPointId
             $normalizedOutcome = Normalize-Outcome -rawOutcome $result.Outcome
             $entry = @{ id = $testPointId; results = @{ outcome = $normalizedOutcome } }
 
