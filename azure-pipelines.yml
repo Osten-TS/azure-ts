@@ -7,7 +7,7 @@ pool:
   vmImage: 'windows-latest'
 
 steps:
-- script: echo "Calling PowerShell Script of Testsigma"
+- script: echo "Calling PowerShell Script of Testsigma-2"
   displayName: 'Announce script run 2'
 
 - script: dir
