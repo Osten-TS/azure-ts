@@ -190,7 +190,7 @@ function Resolve-TestCaseId {
 # scoped under a plan id - that's exactly what makes it a reverse lookup.
 function Get-SuitesForTestCase {
     param([string]$TestCaseId)
-    $url = "https://dev.azure.com/$ADO_ORG/$ADO_PROJECT/_apis/test/suites?testCaseId=$TestCaseId&api-version=$ADO_API_VERSION"
+    $url = "https://dev.azure.com/$ADO_ORG/_apis/test/suites?testCaseId=$TestCaseId&api-version=5.0"
     $response = Invoke-AdoRequest -Uri $url -Method Get
     if (-not $response) { return @() }
     return $response.value | Where-Object { "$($_.plan.id)" -eq "$ADO_PLAN_ID" }
